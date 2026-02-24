@@ -158,6 +158,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// Custom shader uniform values.
         custom_shader_uniforms: shadertoy.Uniforms,
 
+        /// The known custom shader uniform values, used to track debounce state.
+        custom_shader_known_cursor: [4]f32,
+        custom_shader_known_cursor_color: [4]f32,
+        custom_shader_known_cursor_pin_y: u16,
+
+        /// The tracked y offset from the start of the debounce.
+        custom_shader_cursor_y_offset: i32,
+
+        /// The debounce time start for cursor movement updates to the custom shader uniforms.
+        custom_shader_cursor_debounce_start: ?std.time.Instant = null,
+
         /// Timestamp we rendered out first frame.
         ///
         /// This is used when updating custom shader uniforms.
@@ -770,6 +781,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .selection_background_color = @splat(0),
                     .selection_foreground_color = @splat(0),
                 },
+                .custom_shader_known_cursor = @splat(0),
+                .custom_shader_known_cursor_color = @splat(0),
+                .custom_shader_known_cursor_pin_y = 0,
+                .custom_shader_cursor_y_offset = 0,
+                .custom_shader_cursor_debounce_start = null,
                 .bg_image_buffer = undefined,
 
                 // Fonts
@@ -2194,16 +2210,36 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     @as(f32, @floatFromInt(cursor.color[3])) / 255.0,
                 };
 
+                const cursor_y_diff: i32 = @as(i32, @intCast(self.terminal_state.viewport_pin.?.y)) - @as(i32, @intCast(self.custom_shader_known_cursor_pin_y));
+
                 const cursor_changed: bool =
-                    !std.meta.eql(new_cursor, uniforms.current_cursor) or
-                    !std.meta.eql(cursor_color, uniforms.current_cursor_color);
+                    !std.meta.eql(new_cursor, self.custom_shader_known_cursor) or
+                    !std.meta.eql(cursor_color, self.custom_shader_known_cursor_color) or
+                    cursor_y_diff != 0;
 
                 if (cursor_changed) {
-                    uniforms.previous_cursor = uniforms.current_cursor;
-                    uniforms.previous_cursor_color = uniforms.current_cursor_color;
-                    uniforms.current_cursor = new_cursor;
-                    uniforms.current_cursor_color = cursor_color;
-                    uniforms.cursor_change_time = uniforms.time;
+                    self.custom_shader_cursor_debounce_start = now;
+
+                    self.custom_shader_known_cursor = new_cursor;
+                    self.custom_shader_known_cursor_color = cursor_color;
+                    self.custom_shader_known_cursor_pin_y = self.terminal_state.viewport_pin.?.y;
+                    self.custom_shader_cursor_y_offset += cursor_y_diff;
+                }
+
+                if (self.custom_shader_cursor_debounce_start) |time| {
+                    if (now.since(time) > std.time.ns_per_ms * 10) {
+                        std.log.debug("ydiff={}", .{self.custom_shader_cursor_y_offset});
+
+                        uniforms.previous_cursor = uniforms.current_cursor;
+                        uniforms.previous_cursor[1] += @floatFromInt(self.custom_shader_cursor_y_offset * @as(i32, @intCast(cell.height)));
+                        uniforms.previous_cursor_color = uniforms.current_cursor_color;
+                        uniforms.current_cursor = new_cursor;
+                        uniforms.current_cursor_color = cursor_color;
+                        uniforms.cursor_change_time = uniforms.time;
+
+                        self.custom_shader_cursor_debounce_start = null;
+                        self.custom_shader_cursor_y_offset = 0;
+                    }
                 }
             }
 
